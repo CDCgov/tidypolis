@@ -12,14 +12,6 @@
 #' @md
 #' @keywords internal
 f.pre.stsample.01 <- function(df01, global.dist.01) {
-  normalize_guid <- function(x) {
-    x <- toupper(gsub("[{}[:space:]]", "", as.character(x)))
-    x[x %in% c("", "NA")] <- NA_character_
-    result <- rep(NA_character_, length(x))
-    present <- !is.na(x)
-    if (any(present)) result[present] <- paste0("{", x[present], "}")
-    result
-  }
   normalize_name <- function(x) toupper(trimws(as.character(x)))
   different <- function(x, y) {
     (is.na(x) != is.na(y)) | (!is.na(x) & !is.na(y) & x != y)
