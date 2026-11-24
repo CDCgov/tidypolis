@@ -7,6 +7,10 @@
 #' unresolved matches retain their input geography and receive a `geo.review`
 #' reason. Names and corrected GUIDs come from the same accepted reference row.
 #' Original `admin0guid`, `admin1guid`, and `admin2guid` values are retained.
+#'
+#' Situation epidemiology geography (`sitepi_*`) is assigned in Step 5, after
+#' human and environmental positives are combined. Stale `sitepi_*` columns are
+#' removed here; processed coordinates, including imputed points, feed that lookup.
 #' @returns A tibble with corrected `Admin*GUID` fields, `lat`, `lon`,
 #'   `geo.corrected`, and a `geo.review` reason (`NA` for accepted matches).
 #' @md
@@ -18,6 +22,11 @@ f.pre.stsample.01 <- function(df01, global.dist.01) {
   }
 
   data <- dplyr::as_tibble(sf::st_drop_geometry(df01))
+  sitepi_columns <- c(
+    "sitepi_admin1_name", "sitepi_admin1_guid",
+    "sitepi_admin2_name", "sitepi_admin2_guid"
+  )
+  data <- dplyr::select(data, -dplyr::any_of(sitepi_columns))
   original_guids <- original_names <- vector("list", 3L)
   for (level in 0:2) {
     raw <- paste0("admin", level, "guid")

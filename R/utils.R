@@ -20,92 +20,6 @@ test_polis_key <- function(key) {
   return(httr::status_code(get_result) == 200)
 }
 
-#' Call multiple URLs
-#'
-#' @description Call multiple URLs
-#' @param urls array of url strings
-#' @returns tibble with all data
-#' @export
-call_urls <- function(urls) {
-  doFuture::registerDoFuture() ## tell foreach to use future
-
-  if (stringr::str_starts(Sys.getenv("SF_PARTNER"), "posit_workbench")) {
-    future::plan(future::multicore)
-  } else {
-    future::plan(future::multisession) ## parallelize over a local PSOCK cluster
-  }
-
-  options(doFuture.rng.onMisuse = "ignore")
-  xs <- seq_along(urls)
-
-  progressr::handlers("cli")
-
-  progressr::with_progress({
-    p <- progressr::progressor(along = xs)
-    y <-
-      foreach::`%dopar%`(foreach::foreach(
-        x = xs,
-        .packages = c("tidypolis", "dplyr", "jsonlite", "httr")
-      ), {
-        # signal a progression update
-        p()
-        # jitter the parallel calls to not overwhelm the server
-        # Sys.sleep(1 + stats::rpois(1, 10)/100)
-        log <- dplyr::tibble(
-          time = Sys.time(),
-          call = urls[x],
-          event = "MADE CALL"
-        )
-
-        tryCatch(
-          {
-            response <- call_single_url(urls[x])
-            log <- log |>
-              dplyr::add_row(
-                time = Sys.time(),
-                call = urls[x],
-                event = "FINISHED CALL"
-              )
-          },
-          error = \(e) {
-            response <- NA
-            log <- log |>
-              dplyr::add_row(
-                time = Sys.time(),
-                call = urls[x],
-                event = "CALL FAILED"
-              )
-          }
-        )
-
-        dplyr::tibble(
-          response = list(response),
-          log = list(log)
-        )
-      })
-  })
-
-  resp <- dplyr::bind_rows(y) |>
-    dplyr::filter(!is.na(response)) |>
-    dplyr::pull(response) |>
-    dplyr::bind_rows()
-
-  log <- dplyr::bind_rows(y) |>
-    dplyr::pull(log) |>
-    dplyr::bind_rows()
-
-  if (as.logical(Sys.getenv("API_DEBUG"))) {
-    api_log <- tidypolis_io(io = "read", file_path = Sys.getenv("POLIS_API_LOG_FILE"))
-    api_log <- dplyr::bind_rows(api_log, log)
-    tidypolis_io(api_log,
-      io = "write", file_path = Sys.getenv("POLIS_API_LOG_FILE")
-    )
-  }
-
-  gc()
-  return(resp)
-}
-
 #### Logging ####
 
 #' Update local POLIS interaction log
@@ -410,7 +324,7 @@ remove_empty_columns <- function(dataframe) {
   }
   return(
     original_df |>
-      dplyr::select(-empty_cols)
+      dplyr::select(-dplyr::any_of(empty_cols))
   )
 }
 
@@ -2066,7 +1980,7 @@ process_spatial <- function(gdb_folder,
   df.list <- list()
 
   for (i in startyr:endyr) {
-    df02 <- sirfunctions:::f.yrs.01(global.prov.01, i)
+    df02 <- f.yrs.01(global.prov.01, i)
 
     df.list[[i]] <- df02
   }
@@ -2116,7 +2030,7 @@ process_spatial <- function(gdb_folder,
   df.list <- list()
 
   for (i in startyr:endyr) {
-    df02 <- sirfunctions:::f.yrs.01(global.dist.01, i)
+    df02 <- f.yrs.01(global.dist.01, i)
 
     df.list[[i]] <- df02
   }
@@ -2826,6 +2740,7 @@ s1_clean_case_table <- function(path, crosswalk,
   cli::cli_process_start("Removing empty columns")
   api_case_sub3 <- remove_empty_columns(api_case_sub3)
   cli::cli_process_done()
+
 
   return(api_case_sub3)
 }
@@ -4674,9 +4589,9 @@ s2_fix_admin_guids <- function(data, shape_data) {
   # Format GUIDs with proper brackets
   data_with_guids <- data |>
     dplyr::mutate(
-      Admin2GUID = paste0("{", toupper(admin2guid), "}"),
-      Admin1GUID = paste0("{", toupper(admin1guid), "}"),
-      Admin0GUID = paste0("{", toupper(admin0guid), "}")
+      Admin2GUID = if_else(!is.na(admin2guid), paste0("{", toupper(admin2guid), "}"),NA),
+      Admin1GUID = if_else(!is.na(admin1guid), paste0("{", toupper(admin1guid), "}"),NA),
+      Admin0GUID = if_else(!is.na(admin0guid), paste0("{", toupper(admin0guid), "}"),NA)
     )
 
   # Extract country level data
@@ -5202,14 +5117,12 @@ s2_create_afp_variables <- function(data) {
         need60day == 1 & timeto60day >= 60 & timeto60day <= 90 ~ 1,
         (need60day == 1 & timeto60day < 60 | timeto60day > 90 |
           is.na(timeto60day) == TRUE) ~ 0
-      ),
-
-      # Export the corrected hierarchy paired with place.admin.*. The original
-      # admin*guid fields remain available for auditing.
-      adm0guid = Admin0GUID,
-      adm1guid = Admin1GUID,
-      adm2guid = Admin2GUID
-    ) |>
+      )) |>
+    # Export the corrected hierarchy paired with place.admin.*. The original
+    # admin*guid fields remain available for auditing.
+    dplyr::rename(adm0guid = Admin0GUID,
+                  adm1guid = Admin1GUID,
+                  adm2guid = Admin2GUID) |>
     # Rename variables for consistency with existing naming conventions
     dplyr::rename_with(recode,
       stool.adequacy = "adequate.stool",
@@ -5218,8 +5131,7 @@ s2_create_afp_variables <- function(data) {
       `virus.cluster(s)` = "virus.cluster",
       `emergence.group(s)` = "emergence.group"
     ) |>
-    dplyr::filter(!is.na(epid)) |>
-    dplyr::select(-dplyr::any_of(c("Admin2GUID", "Admin1GUID", "Admin0GUID")))
+    dplyr::filter(!is.na(epid))
 
   cli::cli_process_done()
 
@@ -5342,7 +5254,6 @@ s2_export_afp_outputs <- function(data, latest_archive, polis_data_folder,
     )
   ))
 
-
   # Export spatial data
   afp_latlong <- data |>
     dplyr::ungroup() |>
@@ -5385,6 +5296,8 @@ s2_export_afp_outputs <- function(data, latest_archive, polis_data_folder,
   )) |>
     dplyr::filter(grepl("^.*(afp_linelist).*(.rds)$", name)) |>
     dplyr::pull(name)
+
+
 
   # Combine AFP files
   if (length(afp_files_combine) > 0) {
@@ -5643,10 +5556,12 @@ s2_compare_with_archive <- function(data,
   ))
 
   # Harmonize column selections
+  cols_to_keep <- c("datecreated", "datepublish", "dateupdated")
+
   data_prepared <- data_prepared |>
     dplyr::ungroup() |>
     dplyr::select(-c(setdiff(
-      setdiff(colnames(data_prepared), col_afp_raw),
+      setdiff(colnames(data_prepared), c(col_afp_raw, cols_to_keep)),
       colnames(old_data)
     )))
 
@@ -7483,6 +7398,11 @@ s4_es_write_data <- function(polis_data_folder, es.05, output_folder_name, outpu
 #' This function processes virus data through multiple standardization and
 #' validation steps, including checking for duplicates, standardizing dates,
 #' classifying cases
+#' @details Situation epidemiology geography is assigned after combining human
+#' and environmental detections. Detections on or after January 1, 2025 with
+#' measurement cVDPV 1/2/3, VDPV 1/2/3, or WILD 1 in areas retired in 2025 are
+#' matched to province/district polygons starting in 2026. Other rows retain their
+#' existing geography in the four `sitepi_*` columns. Coordinates may be imputed.
 #'
 #' @param polis_folder `str` Path to the main POLIS folder.
 #' @param latest_folder_in_archive `str` Name of the latest folder in the archive, if one exists.
@@ -7527,6 +7447,15 @@ s5_fully_process_pos_data <- function(polis_folder,
   )
 
   afp.es.virus.01 <- s5_pos_create_final_virus_data(human.virus.05, env.virus.04)
+  sitepi.prov <- tidypolis_io(
+    io = "read", file_path = file.path(polis_folder, "misc", "global.prov.rds")
+  )
+  sitepi.dist <- tidypolis_io(
+    io = "read", file_path = file.path(polis_folder, "misc", "global.dist.rds")
+  )
+  afp.es.virus.01 <- s5_pos_create_sitepi_geography(afp.es.virus.01, sitepi.prov, sitepi.dist)
+  rm(sitepi.prov, sitepi.dist)
+
   afp.es.virus.02 <- remove_character_dates(
     type = "POS", df = afp.es.virus.01,
     output_folder_name = output_folder_name
@@ -8142,7 +8071,8 @@ s5_pos_process_es_virus <- function(virus.01, polis_data_folder, output_folder_n
 
 
   es.03 <- es.02 |>
-    dplyr::select(env.sample.id, site.id, lat, lon, datenotificationtohq) |>
+    dplyr::select(env.sample.id, site.id, lat, lon, datenotificationtohq,
+                  .sitepi_collection_date = dateonset) |>
     dplyr::rename(epid = env.sample.id)
 
 
