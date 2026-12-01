@@ -1141,28 +1141,35 @@ cluster_dates <- function(x,
 #' Function to create summary of key variable missingness in CORE datafiles
 #' @description
 #' A function to assess key variable missingness
-#' @param data tibble the datatable for which we want to check key variable missingness
-#' @param type str "AFP", "ES", or "POS", type of dataset to check missingness
+#' @param data `tibble` the datatable for which we want to check key variable missingness
+#' @param type `str`` "AFP" or "ES", type of dataset to check missingness
 #' @param output_folder_name `str` Name of the output directory where processed
 #'        files will be saved. Defaults to "Core_Ready_Files". For
 #'        region-specific processing, this should be set to
 #'        "Core_Ready_Files_REGION" (e.g., "Core_Ready_Files_AFRO").
+#' @param config `list` Configuration list containing missingness variable names
 #' @keywords internal
 check_missingness <- function(data,
-                              type, output_folder_name) {
-  if (type == "AFP") {
-    afp.vars <- c(
-      "notification.date", "investigation.date",
-      "stool.1.collection.date", "stool.2.collection.date",
-      "date.notification.to.hq", "results.seq.date.to.program", "specimen.date",
-      "case.date", "date.onset", "stool.date.sent.to.lab", "clinical.admitted.date",
-      "followup.date", "stool.1.condition", "stool.2.condition", "age.months"
-    )
+                              type, output_folder_name, config) {
 
-    missing_by_group <- data |>
-      dplyr::select("yronset", "place.admin.0", dplyr::any_of(afp.vars)) |>
-      dplyr::summarise(dplyr::across(dplyr::everything(), ~ mean(is.na(.)) * 100), .by = c("yronset", "place.admin.0")) |>
-      dplyr::filter(dplyr::if_any(dplyr::any_of(afp.vars), ~ . >= 10))
+  if (type == "AFP") {
+    missing_vars <- config$afp_missingness_vars
+    group_vars <- c("yronset", "place.admin.0")
+    file_name <- "afp"
+  } 
+
+  if (type == "ES") {
+    missing_vars <- config$es_missingness_vars
+    group_vars <- c("collect.yr", "admin.0")
+    file_name <- "es"
+  }
+
+  missing_by_group <- data |>
+    dplyr::select(group_vars, dplyr::any_of(missing_vars)) |>
+    dplyr::summarise(dplyr::across(dplyr::everything(), ~ mean(is.na(.)) * 100), .by = group_vars) |>
+    dplyr::filter(dplyr::if_any(dplyr::any_of(missing_vars), ~ . >= 10))
+
+  if(nrow(missing_by_group) > 0) {
 
     invisible(capture.output(
       tidypolis_io(
@@ -1170,34 +1177,12 @@ check_missingness <- function(data,
         obj = missing_by_group,
         file_path = paste0(
           Sys.getenv("POLIS_DATA_CACHE"), "/",
-          output_folder_name,
-          "/afp_missingness.rds"
+          output_folder_name,"/", file_name,
+          "_missingness.rds"
         )
       )
     ))
   }
-
-  if (type == "ES") {
-    missing_by_group <- data |>
-      dplyr::select(collect.yr, admin.0, who.region, collection.date) |>
-      dplyr::summarise(dplyr::across(dplyr::everything(), ~ mean(is.na(.)) * 100), .by = c("collect.yr", "admin.0")) |>
-      dplyr::filter(who.region >= 10 | collection.date >= 10)
-
-    if (nrow(missing_by_group) > 0) {
-      invisible(capture.output(
-        tidypolis_io(
-          io = "write",
-          obj = missing_by_group,
-          file_path = paste0(
-            Sys.getenv("POLIS_DATA_CACHE"), "/",
-            output_folder_name, "/es_missingness.rds"
-          )
-        )
-      ))
-    }
-  }
-
-  return(missing_by_group)
 }
 
 #### Pre-processing ####
@@ -3804,6 +3789,9 @@ s2_fully_process_afp_data <- function(polis_data_folder, polis_folder,
     full_names = TRUE
   )
 
+  # Load config file: this is subject to change, depending on if config should be on EDAV or not
+  config <- yaml::read_yaml("R/config.yaml")
+
   # read and process AFP data
   afp_raw_new <- s2_read_afp_data(file_path = y[grepl("Human", y)])
   invisible(gc())
@@ -3832,8 +3820,11 @@ s2_fully_process_afp_data <- function(polis_data_folder, polis_folder,
     data = afp_standardized,
     type = "AFP",
     polis_data_folder,
-    output_folder_name
+    output_folder_name, 
+    config
   )
+
+  return(afp_standardized)
 
   # Step 2f: Classify cases
   afp_classified <- s2_classify_afp_cases(
@@ -3841,40 +3832,40 @@ s2_fully_process_afp_data <- function(polis_data_folder, polis_folder,
     startyr = 2020
   )
 
-  # Step 2g: Validate classifications
-  afp_validated <- s2_validate_classifications(data = afp_classified, output_folder_name)
-  invisible(gc())
+  # # Step 2g: Validate classifications
+  # afp_validated <- s2_validate_classifications(data = afp_classified, output_folder_name)
+  # invisible(gc())
 
-  # Step 2h: Validate and fix GUIDs
-  afp_with_guids <- s2_fix_admin_guids(
-    data = afp_validated,
-    shape_data = long.global.dist.01
-  )
+  # # Step 2h: Validate and fix GUIDs
+  # afp_with_guids <- s2_fix_admin_guids(
+  #   data = afp_validated,
+  #   shape_data = long.global.dist.01
+  # )
 
-  invisible(gc())
+  # invisible(gc())
 
-  # Step 2i: Process coordinates
-  afp_processed <- s2_process_coordinates(
-    data = afp_with_guids,
-    polis_data_folder = polis_data_folder,
-    polis_folder = polis_folder,
-    output_folder_name = output_folder_name
-  ) |>
-    dplyr::select(polis.case.id, epid, dplyr::everything())
+  # # Step 2i: Process coordinates
+  # afp_processed <- s2_process_coordinates(
+  #   data = afp_with_guids,
+  #   polis_data_folder = polis_data_folder,
+  #   polis_folder = polis_folder,
+  #   output_folder_name = output_folder_name
+  # ) |>
+  #   dplyr::select(polis.case.id, epid, dplyr::everything())
 
-  # Step 2j: Create key AFP variables
-  afp_final <- s2_create_afp_variables(data = afp_processed)
+  # # Step 2j: Create key AFP variables
+  # afp_final <- s2_create_afp_variables(data = afp_processed)
 
-  # Step 2k: Compare archives and generate outputs
-  s2_export_afp_outputs(
-    data = afp_final,
-    latest_archive = latest_folder_in_archive_path,
-    polis_data_folder = polis_data_folder,
-    col_afp_raw = colnames(afp_raw_new),
-    output_folder_name = output_folder_name,
-    output_format = output_format,
-    archive = archive
-  )
+  # # Step 2k: Compare archives and generate outputs
+  # s2_export_afp_outputs(
+  #   data = afp_final,
+  #   latest_archive = latest_folder_in_archive_path,
+  #   polis_data_folder = polis_data_folder,
+  #   col_afp_raw = colnames(afp_raw_new),
+  #   output_folder_name = output_folder_name,
+  #   output_format = output_format,
+  #   archive = archive
+  # )
 }
 
 
@@ -4158,7 +4149,7 @@ s2_standardize_dates <- function(data) {
       investtostool1 = as.numeric(datestool1 - dateinvest),
       stool1tostool2 = as.numeric(datestool2 - datestool1),
       poliovirustypes = stringr::str_replace_all(poliovirustypes, "  ", " ")
-    ) |>
+    , .keep = "unused") |>
     dplyr::mutate(
       dplyr::across(
         dplyr::any_of(c(
@@ -4179,7 +4170,7 @@ s2_standardize_dates <- function(data) {
       datecreated = lubridate::as_datetime(created.date),
       datepublish = lubridate::as_datetime(publishdate),
       dateupdated = lubridate::as_datetime(last.updated.date)
-    )
+    , .keep = "unused")
 
   cli::cli_process_done()
 
