@@ -1147,7 +1147,7 @@ cluster_dates <- function(x,
 #'        files will be saved. Defaults to "Core_Ready_Files". For
 #'        region-specific processing, this should be set to
 #'        "Core_Ready_Files_REGION" (e.g., "Core_Ready_Files_AFRO").
-#' @param config `list` Configuration list containing missingness variable names
+#' @param config `list` Configuration list containing missing column names
 #' @keywords internal
 check_missingness <- function(data,
                               type, output_folder_name, config) {
@@ -1183,6 +1183,23 @@ check_missingness <- function(data,
       )
     ))
   }
+}
+
+#' Function to fix the name at admin0, admin1, and admin2
+#' @description
+#' Due to the name change across years and the inconsistent names across data sets, 
+#' this function change the names of admin0, admin1, and admin2
+#' @param x `str` the current names 
+#' @param name_fixes `list` A list of new names to apply
+#' @keywords internal
+
+apply_name_fixes <- function(x, name_fixes) {
+  if (is.null(name_fixes) || length(name_fixes) == 0) return(x)
+  dplyr::replace_values(
+    as.character(x),
+    from = names(name_fixes),
+    to   = unlist(name_fixes, use.names = FALSE)
+  )
 }
 
 #### Pre-processing ####
@@ -3807,7 +3824,10 @@ s2_fully_process_afp_data <- function(polis_data_folder, polis_folder,
   }
 
   # Step 2c: Standardize dates and variable names
-  afp_standardized <- s2_standardize_dates(data = afp_raw_new)
+  afp_standardized <- s2_standardize_dates(
+    data = afp_raw_new, 
+    startyr = 2020, 
+    endyr = lubridate::year(Sys.Date()))
 
   # Step 2d: Write out epids with no dateonset
   s2_export_missing_onsets(
@@ -3824,13 +3844,13 @@ s2_fully_process_afp_data <- function(polis_data_folder, polis_folder,
     config
   )
 
-  return(afp_standardized)
-
   # Step 2f: Classify cases
   afp_classified <- s2_classify_afp_cases(
-    data = afp_standardized,
-    startyr = 2020
+    data = afp_standardized, 
+    config = config
   )
+
+  return(afp_classified)
 
   # # Step 2g: Validate classifications
   # afp_validated <- s2_validate_classifications(data = afp_classified, output_folder_name)
@@ -4090,8 +4110,11 @@ s2_check_duplicated_epids <- function(data, polis_data_folder, output_folder_nam
 #' @description
 #' This function processes a raw AFP dataset by standardizing date formats,
 #' renaming variables for consistency, and calculating derived date variables.
+#' The function also filters cases based on a specified year range.
 #'
 #' @param data A data frame containing raw AFP surveillance data
+#' @param startyr `int` The start year for filtering cases (default: 2020)
+#' @param endyr `int` The end year for filtering cases (default: current year)
 #'
 #' @returns A processed data frame with standardized dates and derived variables:
 #'   - All dates converted to ymd format
@@ -4109,8 +4132,10 @@ s2_check_duplicated_epids <- function(data, polis_data_folder, output_folder_nam
 #'      investigation, stool collection)
 #' - Cleans poliovirus type strings
 #' - Standardizes additional date fields with consistent naming
+#' - Add year onset and corrects for non-AFP cases
+#' - Filters the dataset to include only cases between startyr and endyr
 #' @keywords internal
-s2_standardize_dates <- function(data) {
+s2_standardize_dates <- function(data, startyr, endyr) {
   cli::cli_process_start(
     "Fixing all dates from character to ymd format and fixing character variables",
     msg_done = "Fixed dates and character variables"
@@ -4170,7 +4195,16 @@ s2_standardize_dates <- function(data) {
       datecreated = lubridate::as_datetime(created.date),
       datepublish = lubridate::as_datetime(publishdate),
       dateupdated = lubridate::as_datetime(last.updated.date)
-    , .keep = "unused")
+    , .keep = "unused") |>
+    # adding year onset correction for nonAFP
+    dplyr::mutate(
+      yronset = dplyr::case_when(
+          is.na(yronset) & is.na(datestool1) ~ lubridate::year(datenotify),
+          is.na(yronset) ~ lubridate::year(datestool1), 
+      .default = yronset
+      )
+    ) |> 
+    dplyr::filter(dplyr::between(yronset, startyr, endyr))
 
   cli::cli_process_done()
 
@@ -4206,9 +4240,9 @@ s2_export_missing_onsets <- function(data, polis_data_folder, output_folder_name
       file_path = paste0(
         polis_data_folder, "/",
         output_folder_name, "/afp_no_onset.csv"
-      )
+      
     )
-  ))
+  )))
 
   cli::cli_alert_info(paste0(
     "Exported ", nrow(missing_onsets), " records with missing onset dates"
@@ -4231,17 +4265,19 @@ s2_export_missing_onsets <- function(data, polis_data_folder, output_folder_name
 #'        files will be saved. Defaults to "Core_Ready_Files". For
 #'        region-specific processing, this should be set to
 #'        "Core_Ready_Files_REGION" (e.g., "Core_Ready_Files_AFRO").
+#' @param config List containing the missing columns in the data
 #'
 #' @returns Invisibly returns the missingness summary
 #' @keywords internal
 s2_check_missingness <- function(data, type = "AFP", polis_data_folder,
-                                 output_folder_name) {
+                                 output_folder_name, config) {
   cli::cli_process_start("Checking for missingness in key variables")
 
   # Call the existing check_missingness function
   result <- check_missingness(
     data = data, type = type,
-    output_folder_name = output_folder_name
+    output_folder_name = output_folder_name, 
+    config = config
   )
 
   cli::cli_process_done(
@@ -4263,13 +4299,12 @@ s2_check_missingness <- function(data, type = "AFP", polis_data_folder,
 #'
 #' @param data `tibble` A tibble containing AFP surveillance data with columns:
 #'   poliovirustypes, vtype.fixed, classification, yronset
-#' @param startyr `int` The start year for filtering cases (default: 2020)
-#' @param endyr `int` The end year for filtering cases (default: current
-#'    year)
+#' @param config List containing names to fix
 #'
 #' @returns A data frame with additional classification columns:
 #'   - vtype: Classified poliovirus type
 #'   - cdc.classification.all: CDC case classification
+#'   - hot.case: Indicator for rapid progression of AFP cases
 #'
 #' @details
 #' The function performs the following classifications:
@@ -4282,230 +4317,110 @@ s2_check_missingness <- function(data, type = "AFP", polis_data_folder,
 #' classified_data <- s2_classify_afp_cases(afp_data, 2020, 2023)
 #' }
 #' @keywords internal
-s2_classify_afp_cases <- function(data, startyr = 2020,
-                                  endyr = lubridate::year(Sys.Date())) {
+s2_classify_afp_cases <- function(data, config) {
   cli::cli_process_start("Classification of cases using lab data",
     msg_done = "Classification of cases completed"
   )
 
+  if (!(data |>    
+        dplyr::filter(classificationvdpv == "Circulating") |>
+        dplyr::pull(poliovirustypes) |>
+        stringr::str_detect("cVDPV") |> 
+        all())) {
+
+      cli::cli_alert_warning("Some cases classified as 'Circulating' do not have 'cVDPV' in poliovirustypes")
+  }
+
+  if (!(data |>    
+        dplyr::filter(classificationvdpv == "Ambiguous") |>
+        dplyr::pull(poliovirustypes) |>
+        stringr::str_detect("aVDPV") |> 
+        all())) {
+
+      cli::cli_alert_warning("Some cases classified as 'Ambiguous' do not have 'aVDPV' in poliovirustypes")
+  }
+
+    if (!(data |>    
+        dplyr::filter(classificationvdpv == "Immune Deficient") |>
+        dplyr::pull(poliovirustypes) |>
+        stringr::str_detect("iVDPV") |> 
+        all())) {
+
+      cli::cli_alert_warning("Some cases classified as 'Immune Deficient' do not have 'iVDPV' in poliovirustypes")
+  }
+
   classified_data <- data |>
-    dplyr::mutate(
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "WILD1"), "WILD 1", "none"
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "WILD2"), "WILD 2", vtype
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "WILD3"), "WILD 3", vtype
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "WILD1, WILD3"),
-        "WILD1andWILD3",
-        vtype
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "VDPV1"), "VDPV 1", vtype
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "VDPV2"), "VDPV 2", vtype
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "VDPV3"), "VDPV 3", vtype
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "VDPV1") &
-          stringr::str_detect(poliovirustypes, "VDPV2"),
-        "VDPV1andVDPV2",
-        vtype
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "VDPV 1") &
-          stringr::str_detect(poliovirustypes, "VDPV3"),
-        "VDPV1andVDPV3",
-        vtype
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "VDPV2") &
-          stringr::str_detect(poliovirustypes, "VDPV3"),
-        "VDPV2andVDPV3",
-        vtype
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "VDPV1") &
-          stringr::str_detect(poliovirustypes, "VDPV2") &
-          stringr::str_detect(poliovirustypes, "VDPV3"),
-        "VDPV12and3",
-        vtype
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(poliovirustypes, "WILD") &
-          stringr::str_detect(poliovirustypes, "VDPV"),
-        paste0("CombinationWild1-", vtype),
-        vtype
-      ),
+      dplyr::mutate(
+        
+        # 1. detect wild and vdpv types
+        wild1 = stringr::str_detect(poliovirustypes, "WILD1"),
+        wild2 = stringr::str_detect(poliovirustypes, "WILD2"),
+        wild3 = stringr::str_detect(poliovirustypes, "WILD3"),
+        vdpv1 = stringr::str_detect(poliovirustypes, "VDPV1"),
+        vdpv2 = stringr::str_detect(poliovirustypes, "VDPV2"),
+        vdpv3 = stringr::str_detect(poliovirustypes, "VDPV3"),
 
-      # now using classificationvdpv to add in c, i, and a
-      # this would make combination isolation of multiple vdpv types as c/a/i
-      # for the first listed virus type. this is not accurate as we dont know
-      # which type is c/a/i
+        # 2. add wild label
+        wild_type = dplyr::case_when(
+          wild1 & wild3 ~ "WILD1andWILD3",
+          wild2 & wild3 ~ "WILD2andWILD3",
+          wild1 & wild2 ~ "WILD1andWILD2",
+          wild3 ~ "WILD 3",
+          wild2 ~ "WILD 2",
+          wild1 ~ "WILD 1",
+          .default = "none"
+        ),
 
-      classificationvdpv = dplyr::if_else(
-        is.na(classificationvdpv), "", classificationvdpv
-      ),
-      vtype = dplyr::if_else(
-        classificationvdpv == "Ambiguous" & !is.na(vtype),
-        paste0("a", vtype),
-        vtype
-      ),
-      vtype = dplyr::if_else(
-        stringr::str_detect(classificationvdpv, "Circulating") & !is.na(vtype),
-        paste0("c", vtype),
-        vtype
-      ),
-      vtype = dplyr::if_else(
-        classificationvdpv == "Immune Deficient" & !is.na(vtype),
-        paste0("i", vtype),
-        vtype
-      ),
+        # 3. add VDPV label directly from poliovirustypes, given the check is passed
+        vdpv_type = dplyr::case_when(
+          vdpv1 & vdpv2 & vdpv3 ~ paste0(stringr::str_extract(poliovirustypes, "[aci]?VDPV1"), "and", 
+                                  stringr::str_extract(poliovirustypes, "[aci]?VDPV2"), "and", stringr::str_extract(poliovirustypes, "[aci]?VDPV3")),
+          vdpv2 & vdpv3 ~ paste0(stringr::str_extract(poliovirustypes, "[aci]?VDPV2"), "and", stringr::str_extract(poliovirustypes, "[aci]?VDPV3")),
+          vdpv1 & vdpv3 ~ paste0(stringr::str_extract(poliovirustypes, "[aci]?VDPV1"), "and", stringr::str_extract(poliovirustypes, "[aci]?VDPV3")),
+          vdpv1 & vdpv2 ~ paste0(stringr::str_extract(poliovirustypes, "[aci]?VDPV1"), "and", stringr::str_extract(poliovirustypes, "[aci]?VDPV2")),
+          vdpv3 ~ stringr::str_replace(stringr::str_extract(poliovirustypes, "[aci]?VDPV3"),"VDPV3", "VDPV 3"),
+          vdpv2 ~ stringr::str_replace(stringr::str_extract(poliovirustypes, "[aci]?VDPV2"),"VDPV2", "VDPV 2"),
+          vdpv1 ~ stringr::str_replace(stringr::str_extract(poliovirustypes, "[aci]?VDPV1"),"VDPV1", "VDPV 1"),
+          .default = "none"
+        ),
 
-      # cleaning up cnone =none, and inone= none and may need additional fixes
-      # if more weird things happen
-
-      vtype = dplyr::if_else(vtype == "cnone", "none", vtype),
-      vtype = dplyr::if_else(vtype == "inone", "none", vtype),
-      vtype = dplyr::if_else(vtype == "anone", "none", vtype),
-      vtype = dplyr::if_else(
-        vtype == "cCombinationWild1-VDPV 2",
-        "CombinationWild1-cVDPV 2",
-        vtype
-      ),
-      vtype = dplyr::if_else(
-        vtype == "cCombinationWild1-VDPV 3",
-        "CombinationWild1-cVDPV 3",
-        vtype
-      ),
-      vtype = dplyr::if_else(
-        vtype == "cCombinationWild1-VDPV 1",
-        "CombinationWild1-cVDPV 1",
-        vtype
-      ),
-      vtype = dplyr::if_else(
-        vtype == "cVDPV2andVDPV3", "cVDPV2andcVDPV3", vtype
-      ),
-
-      # creating vtype.fixed that hard codes a fix for Congo 2010 WPV1 cases
-      # that were not tested by lab
-
-      vtype.fixed = dplyr::if_else(
-        (classification == "Confirmed (wild)" &
-          place.admin.0 == "CONGO" &
-          yronset == "2010"),
-        "WILD 1",
-        vtype
-      ),
-
-      # hard coding a fix for a Nigeria case that is WPV1 but
-      # missing from the lab data
-      vtype.fixed = dplyr::if_else(
-        (is.na(vtype) == T &
-          place.admin.0 == "NIGERIA" &
-          yronset == "2011" &
-          classification == "Confirmed (wild)"),
-        "WILD 1",
-        vtype.fixed
-      ),
-
-      # NEW hard coding to deal with WPV1 cases from before 2010
-      # that have no lab data assuming these are WPV 1
-
-      vtype.fixed = dplyr::if_else(
-        (is.na(vtype) == T &
-          yronset < "2010" &
-          classification == "Confirmed (wild)"),
-        "WILD 1",
-        vtype.fixed
-      ),
-
-      # note POLIS data undercounts the total WPV1 cases in 2011,
-      # in 2012 we have one extra WPV3 and one less WPV1
-
-      # hard fix for Yemen case (YEM-SAD-2021-457-33) where classified as
-      # vdpv1andvdpv2 instead of cvdpv2
-      vtype.fixed = dplyr::if_else(
-        vtype == "cVDPV1andVDPV2" &
-          stringr::str_detect(poliovirustypes, "cVDPV2"),
-        "VDPV1andcVDPV2",
-        vtype.fixed
-      ),
-
-      # further fixing classification for cases with multiple vdpvs
-      vtype.fixed = dplyr::if_else(
-        vtype == "cVDPV1andVDPV2" &
-          (stringr::str_detect(poliovirustypes, "cVDPV2") &
-            stringr::str_detect(poliovirustypes, "cVDPV1")),
-        "cVDPV1andcVDPV2",
-        vtype.fixed
-      ),
+        # 4. combine
+        vtype = dplyr::case_when(
+          wild_type != "none" & vdpv_type != "none" ~
+            paste0("Combination", wild_type, "-", vdpv_type),
+          vdpv_type != "none" ~ vdpv_type,
+          wild_type != "none" ~ wild_type,
+          .default = "none"
+        )) |>
+      dplyr::mutate(
 
       # now creating cdc.classification.all categories includes non-AFP, NPAFP,
       # all vtypes and polio compatibles, pending, etc
       # CDC.classification is based first on lab, then on epi data.
       # If the epi data and lab data disagree, we default to lab classification
 
-      cdc.classification.all = vtype.fixed,
-      cdc.classification.all = dplyr::if_else(
-        (vtype.fixed == "none" | is.na(vtype.fixed)) &
-          classification == "Compatible",
-        "COMPATIBLE",
-        cdc.classification.all
-      ),
-      cdc.classification.all = dplyr::if_else(
-        (vtype.fixed == "none" | is.na(vtype.fixed)) &
-          classification == "Discarded",
-        "NPAFP",
-        cdc.classification.all
-      ),
-      cdc.classification.all = dplyr::if_else(
-        (vtype.fixed == "none" | is.na(vtype.fixed)) &
-          classification == "Not an AFP",
-        "NOT-AFP",
-        cdc.classification.all
-      ),
-      cdc.classification.all = dplyr::if_else(
-        (vtype.fixed == "none" | is.na(vtype.fixed)) &
-          classification == "Pending",
-        "PENDING",
-        cdc.classification.all
-      ),
-      cdc.classification.all = dplyr::if_else(
-        (vtype.fixed == "none" | is.na(vtype.fixed)) &
-          classification == "VAPP",
-        "VAPP",
-        cdc.classification.all
-      ),
-      cdc.classification.all = dplyr::if_else(
-        (vtype.fixed == "none" | is.na(vtype.fixed)) &
-          (classification == "Not Applicable" |
-            classification == "Others" |
-            classification == "VDPV"),
-        "UNKNOWN",
-        cdc.classification.all
-      ),
-      cdc.classification.all = dplyr::if_else(
-        final.cell.culture.result == "Not received in lab" &
-          cdc.classification.all == "PENDING",
-        "LAB PENDING",
-        cdc.classification.all
-      ),
-      hot.case = dplyr::if_else(
-        paralysis.asymmetric == "Yes" &
-          paralysis.onset.fever == "Yes" &
-          paralysis.rapid.progress == "Yes",
-        1,
-        0
-      ),
-      hot.case = dplyr::if_else(is.na(hot.case), 99, hot.case),
+        cdc.classification.all = case_when(
+          vtype != "none" ~ vtype,
+          classification == "Pending" &
+            final.cell.culture.result == "Not received in lab" ~ "LAB PENDING",
+          classification == "Compatible" ~ "COMPATIBLE",
+          classification == "Discarded" ~ "NPAFP",
+          classification == "Not an AFP" ~ "NOT-AFP",
+          classification == "Pending" ~ "PENDING",
+          classification == "VAPP" ~ "VAPP",
+          classification %in% c("Not Applicable", "Others", "VDPV") ~ "UNKNOWN",
+
+          .default = "none"
+        ), 
+        
+        hot.case = dplyr::if_else(
+          paralysis.asymmetric == "Yes" &
+            paralysis.onset.fever == "Yes" &
+            paralysis.rapid.progress == "Yes",
+          1,
+          0
+        ),
+        hot.case = dplyr::if_else(is.na(hot.case), 99, hot.case),
 
       # now dealing with Sabin viruses- creating indicators for detection of
       # Sabin1, Sabin2 and Sabin3
@@ -4520,27 +4435,11 @@ s2_classify_afp_cases <- function(data, startyr = 2020,
         1, 0
       )
     ) |>
-    dplyr::mutate(
-      place.admin.0 = dplyr::if_else(
-        stringr::str_detect(place.admin.0, "IVOIRE"),
-        "COTE D IVOIRE",
-        place.admin.0
-      )
-    ) |>
+    # NOTE: this step should be put out of this function
+    dplyr::mutate(place.admin.0 = apply_name_fixes(place.admin.0, 
+    config$name_fix$place.admin.0)) |>
     dplyr::distinct() |>
-    dplyr::mutate(
-      yronset = dplyr::if_else(
-        is.na(yronset) == T,
-        lubridate::year(datestool1),
-        yronset
-      ),
-      yronset = dplyr::if_else(
-        is.na(datestool1) == T & is.na(yronset) == T,
-        lubridate::year(datenotify),
-        yronset
-      )
-    ) |> # adding year onset correction for nonAFP
-    dplyr::filter(dplyr::between(yronset, startyr, endyr))
+    dplyr::select(-wild1, -wild2, -wild3, -vdpv1, -vdpv2, -vdpv3, -wild_type, -vdpv_type)
 
   cli::cli_process_done()
   return(classified_data)
