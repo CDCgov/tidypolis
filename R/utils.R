@@ -20,92 +20,6 @@ test_polis_key <- function(key) {
   return(httr::status_code(get_result) == 200)
 }
 
-#' Call multiple URLs
-#'
-#' @description Call multiple URLs
-#' @param urls array of url strings
-#' @returns tibble with all data
-#' @export
-call_urls <- function(urls) {
-  doFuture::registerDoFuture() ## tell foreach to use future
-
-  if (stringr::str_starts(Sys.getenv("SF_PARTNER"), "posit_workbench")) {
-    future::plan(future::multicore)
-  } else {
-    future::plan(future::multisession) ## parallelize over a local PSOCK cluster
-  }
-
-  options(doFuture.rng.onMisuse = "ignore")
-  xs <- seq_along(urls)
-
-  progressr::handlers("cli")
-
-  progressr::with_progress({
-    p <- progressr::progressor(along = xs)
-    y <-
-      foreach::`%dopar%`(foreach::foreach(
-        x = xs,
-        .packages = c("tidypolis", "dplyr", "jsonlite", "httr")
-      ), {
-        # signal a progression update
-        p()
-        # jitter the parallel calls to not overwhelm the server
-        # Sys.sleep(1 + stats::rpois(1, 10)/100)
-        log <- dplyr::tibble(
-          time = Sys.time(),
-          call = urls[x],
-          event = "MADE CALL"
-        )
-
-        tryCatch(
-          {
-            response <- call_single_url(urls[x])
-            log <- log |>
-              dplyr::add_row(
-                time = Sys.time(),
-                call = urls[x],
-                event = "FINISHED CALL"
-              )
-          },
-          error = \(e) {
-            response <- NA
-            log <- log |>
-              dplyr::add_row(
-                time = Sys.time(),
-                call = urls[x],
-                event = "CALL FAILED"
-              )
-          }
-        )
-
-        dplyr::tibble(
-          response = list(response),
-          log = list(log)
-        )
-      })
-  })
-
-  resp <- dplyr::bind_rows(y) |>
-    dplyr::filter(!is.na(response)) |>
-    dplyr::pull(response) |>
-    dplyr::bind_rows()
-
-  log <- dplyr::bind_rows(y) |>
-    dplyr::pull(log) |>
-    dplyr::bind_rows()
-
-  if (as.logical(Sys.getenv("API_DEBUG"))) {
-    api_log <- tidypolis_io(io = "read", file_path = Sys.getenv("POLIS_API_LOG_FILE"))
-    api_log <- dplyr::bind_rows(api_log, log)
-    tidypolis_io(api_log,
-      io = "write", file_path = Sys.getenv("POLIS_API_LOG_FILE")
-    )
-  }
-
-  gc()
-  return(resp)
-}
-
 #### Logging ####
 
 #' Update local POLIS interaction log
@@ -410,7 +324,7 @@ remove_empty_columns <- function(dataframe) {
   }
   return(
     original_df |>
-      dplyr::select(-empty_cols)
+      dplyr::select(-dplyr::any_of(empty_cols))
   )
 }
 
@@ -2066,7 +1980,7 @@ process_spatial <- function(gdb_folder,
   df.list <- list()
 
   for (i in startyr:endyr) {
-    df02 <- sirfunctions:::f.yrs.01(global.prov.01, i)
+    df02 <- f.yrs.01(global.prov.01, i)
 
     df.list[[i]] <- df02
   }
@@ -2116,7 +2030,7 @@ process_spatial <- function(gdb_folder,
   df.list <- list()
 
   for (i in startyr:endyr) {
-    df02 <- sirfunctions:::f.yrs.01(global.dist.01, i)
+    df02 <- f.yrs.01(global.dist.01, i)
 
     df.list[[i]] <- df02
   }
@@ -2826,6 +2740,7 @@ s1_clean_case_table <- function(path, crosswalk,
   cli::cli_process_start("Removing empty columns")
   api_case_sub3 <- remove_empty_columns(api_case_sub3)
   cli::cli_process_done()
+
 
   return(api_case_sub3)
 }
@@ -4094,6 +4009,20 @@ s2_check_duplicated_epids <- function(data, polis_data_folder, output_folder_nam
   }
 }
 
+parse_polis_reporting_date <- function(value, additional_orders = character()) {
+  # Keep timestamps already parsed by an earlier preprocessing step.
+  if (inherits(value, c("Date", "POSIXt"))) {
+    return(as.POSIXct(value, tz = "UTC"))
+  }
+
+  lubridate::parse_date_time(
+    value,
+    orders = c("Ymd HMSz", "Ymd HMS", "Ymd HM", "dmY HMS", "dmY HM", "Ymd", "dmY", additional_orders),
+    tz = "UTC",
+    train = FALSE
+  )
+}
+
 #' Standardize dates and variables in AFP dataset
 #'
 #' @description
@@ -4162,7 +4091,7 @@ s2_standardize_dates <- function(data) {
     dplyr::mutate(
       dplyr::across(
         dplyr::any_of(c(
-          "date.notification.to.hq", "results.seq.date.to.program",
+          "results.seq.date.to.program",
           "specimen.date", "stool.date.sent.to.ic.lab",
           "case.date", "stool.date.sent.to.lab",
           "clinical.admitted.date", "followup.date"
@@ -4171,6 +4100,7 @@ s2_standardize_dates <- function(data) {
       )
     ) |>
     dplyr::mutate(
+      date.notification.to.hq = lubridate::as_date(parse_polis_reporting_date(date.notification.to.hq)),
       datenotificationtohq = date.notification.to.hq,
       casedate = case.date,
       stooltolabdate = stool.date.sent.to.lab,
@@ -4674,9 +4604,9 @@ s2_fix_admin_guids <- function(data, shape_data) {
   # Format GUIDs with proper brackets
   data_with_guids <- data |>
     dplyr::mutate(
-      Admin2GUID = paste0("{", toupper(admin2guid), "}"),
-      Admin1GUID = paste0("{", toupper(admin1guid), "}"),
-      Admin0GUID = paste0("{", toupper(admin0guid), "}")
+      Admin2GUID = if_else(!is.na(admin2guid), paste0("{", toupper(admin2guid), "}"),NA),
+      Admin1GUID = if_else(!is.na(admin1guid), paste0("{", toupper(admin1guid), "}"),NA),
+      Admin0GUID = if_else(!is.na(admin0guid), paste0("{", toupper(admin0guid), "}"),NA)
     )
 
   # Extract country level data
@@ -5202,25 +5132,12 @@ s2_create_afp_variables <- function(data) {
         need60day == 1 & timeto60day >= 60 & timeto60day <= 90 ~ 1,
         (need60day == 1 & timeto60day < 60 | timeto60day > 90 |
           is.na(timeto60day) == TRUE) ~ 0
-      ),
-
-      # Format GUID strings
-      adm0guid = paste("{",
-        stringr::str_to_upper(admin0guid), "}",
-        sep = ""
-      ),
-      adm0guid = dplyr::if_else(
-        adm0guid == "{}" | adm0guid == "{NA}", NA, adm0guid
-      ),
-      adm1guid = paste("{", stringr::str_to_upper(admin1guid), "}", sep = ""),
-      adm1guid = dplyr::if_else(
-        adm1guid == "{}" | adm1guid == "{NA}", NA, adm1guid
-      ),
-      adm2guid = paste("{", stringr::str_to_upper(admin2guid), "}", sep = ""),
-      adm2guid = dplyr::if_else(
-        adm2guid == "{}" | adm2guid == "{NA}", NA, adm2guid
-      )
-    ) |>
+      )) |>
+    # Export the corrected hierarchy paired with place.admin.*. The original
+    # admin*guid fields remain available for auditing.
+    dplyr::rename(adm0guid = Admin0GUID,
+                  adm1guid = Admin1GUID,
+                  adm2guid = Admin2GUID) |>
     # Rename variables for consistency with existing naming conventions
     dplyr::rename_with(recode,
       stool.adequacy = "adequate.stool",
@@ -5229,8 +5146,7 @@ s2_create_afp_variables <- function(data) {
       `virus.cluster(s)` = "virus.cluster",
       `emergence.group(s)` = "emergence.group"
     ) |>
-    dplyr::filter(!is.na(epid)) |>
-    dplyr::select(-dplyr::any_of(c("Admin2GUID", "Admin1GUID", "Admin0GUID")))
+    dplyr::filter(!is.na(epid))
 
   cli::cli_process_done()
 
@@ -5353,7 +5269,6 @@ s2_export_afp_outputs <- function(data, latest_archive, polis_data_folder,
     )
   ))
 
-
   # Export spatial data
   afp_latlong <- data |>
     dplyr::ungroup() |>
@@ -5397,6 +5312,8 @@ s2_export_afp_outputs <- function(data, latest_archive, polis_data_folder,
     dplyr::filter(grepl("^.*(afp_linelist).*(.rds)$", name)) |>
     dplyr::pull(name)
 
+
+
   # Combine AFP files
   if (length(afp_files_combine) > 0) {
     invisible(capture.output(
@@ -5406,10 +5323,7 @@ s2_export_afp_outputs <- function(data, latest_archive, polis_data_folder,
       )) |>
         dplyr::mutate(
           stool1tostool2 = as.numeric(stool1tostool2),
-          datenotificationtohq = lubridate::parse_date_time(
-            datenotificationtohq,
-            c("dmY", "bY", "Ymd", "%Y-%m-%d %H:%M:%S")
-          )
+          datenotificationtohq = parse_polis_reporting_date(datenotificationtohq, "bY")
         )
     ))
 
@@ -5525,10 +5439,7 @@ s2_export_afp_outputs <- function(data, latest_archive, polis_data_folder,
       other_to_combine <- other_to_combine |>
         dplyr::mutate(
           stool1tostool2 = as.numeric(stool1tostool2),
-          datenotificationtohq = lubridate::parse_date_time(
-            datenotificationtohq,
-            c("dmY", "bY", "Ymd", "%Y-%m-%d %H:%M:%S")
-          )
+          datenotificationtohq = parse_polis_reporting_date(datenotificationtohq, "bY")
         )
 
       invisible(capture.output(
@@ -5654,10 +5565,12 @@ s2_compare_with_archive <- function(data,
   ))
 
   # Harmonize column selections
+  cols_to_keep <- c("datecreated", "datepublish", "dateupdated")
+
   data_prepared <- data_prepared |>
     dplyr::ungroup() |>
     dplyr::select(-c(setdiff(
-      setdiff(colnames(data_prepared), col_afp_raw),
+      setdiff(colnames(data_prepared), c(col_afp_raw, cols_to_keep)),
       colnames(old_data)
     )))
 
@@ -7494,6 +7407,11 @@ s4_es_write_data <- function(polis_data_folder, es.05, output_folder_name, outpu
 #' This function processes virus data through multiple standardization and
 #' validation steps, including checking for duplicates, standardizing dates,
 #' classifying cases
+#' @details Situation epidemiology geography is assigned after combining human
+#' and environmental detections. Detections on or after January 1, 2025 with
+#' measurement cVDPV 1/2/3, VDPV 1/2/3, or WILD 1 in areas retired in 2025 are
+#' matched to province/district polygons starting in 2026. Other rows retain their
+#' existing geography in the four `sitepi_*` columns. Coordinates may be imputed.
 #'
 #' @param polis_folder `str` Path to the main POLIS folder.
 #' @param latest_folder_in_archive `str` Name of the latest folder in the archive, if one exists.
@@ -7538,6 +7456,15 @@ s5_fully_process_pos_data <- function(polis_folder,
   )
 
   afp.es.virus.01 <- s5_pos_create_final_virus_data(human.virus.05, env.virus.04)
+  sitepi.prov <- tidypolis_io(
+    io = "read", file_path = file.path(polis_folder, "misc", "global.prov.rds")
+  )
+  sitepi.dist <- tidypolis_io(
+    io = "read", file_path = file.path(polis_folder, "misc", "global.dist.rds")
+  )
+  afp.es.virus.01 <- s5_pos_create_sitepi_geography(afp.es.virus.01, sitepi.prov, sitepi.dist)
+  rm(sitepi.prov, sitepi.dist)
+
   afp.es.virus.02 <- remove_character_dates(
     type = "POS", df = afp.es.virus.01,
     output_folder_name = output_folder_name
@@ -7736,7 +7663,7 @@ s5_pos_create_cdc_vars <- function(virus.raw.new, polis_folder, polis_data_folde
     ) |>
     dplyr::mutate(
       dateonset = lubridate::ymd(virus.date),
-      vdpvclassificationchangedate = lubridate::parse_date_time(vdpvclassificationchangedate, c("dmY", "bY", "Ymd", "%Y-%m-%d %H:%M:%S")),
+      vdpvclassificationchangedate = parse_polis_reporting_date(vdpvclassificationchangedate, "bY"),
       datasource = "virustable",
       yronset = lubridate::year(dateonset)
     ) |>
@@ -7894,6 +7821,34 @@ s5_pos_write_missing_onsets <- function(virus.01, polis_data_folder, output_fold
   )
 }
 
+s5_pos_prepare_human_linelist <- function(cases) {
+  cases <- cases |>
+    dplyr::select(
+      epid, dateonset, place.admin.0, place.admin.1, place.admin.2, admin0guid,
+      yronset, admin1guid, admin2guid, cdc.classification.all, whoregion, nt.changes,
+      emergence.group, virus.cluster, surveillancetypename, lat, lon, vtype.fixed,
+      datenotificationtohq
+    ) |>
+    dplyr::mutate(datenotificationtohq = parse_polis_reporting_date(datenotificationtohq))
+
+  # Preserve the first row per EPID. Fill its date only when rows for the same
+  # case and onset have a single usable HQ notification date.
+  duplicate_rows <- duplicated(cases$epid) | duplicated(cases$epid, fromLast = TRUE)
+  duplicate_dates <- cases[duplicate_rows, c("epid", "dateonset", "datenotificationtohq")] |>
+    dplyr::mutate(
+      datenotificationtohq = if (!is.na(dplyr::first(epid)) && !is.na(dplyr::first(dateonset)) &&
+        dplyr::n_distinct(datenotificationtohq, na.rm = TRUE) == 1L) {
+        dplyr::coalesce(datenotificationtohq, dplyr::first(datenotificationtohq, na_rm = TRUE))
+      } else {
+        datenotificationtohq
+      },
+      .by = c(epid, dateonset)
+    )
+  cases$datenotificationtohq[duplicate_rows] <- duplicate_dates$datenotificationtohq
+
+  dplyr::distinct(cases, epid, .keep_all = TRUE)
+}
+
 #' Process and clean cases in the positives dataset
 #'
 #' @description
@@ -7976,30 +7931,18 @@ s5_pos_process_human_virus <- function(virus.01, polis_data_folder, output_folde
       epid = character(),
       lat = numeric(),
       lon = numeric(),
-      datenotificationtohq = character()
+      datenotificationtohq = as.POSIXct(character(), tz = "UTC")
     )
   }
-  # deleting any duplicate records in afp.01.
-  afp.01 <- afp.01[!duplicated(afp.01$epid), ] |>
-    dplyr::select(
-      epid, dateonset, place.admin.0, place.admin.1, place.admin.2, admin0guid, yronset, admin1guid, admin2guid, cdc.classification.all,
-      whoregion, nt.changes, emergence.group, virus.cluster, surveillancetypename, lat, lon, vtype.fixed, datenotificationtohq
-    )
-
+  afp.01 <- s5_pos_prepare_human_linelist(afp.01)
   if (length(non.afp.files.01) > 0) {
-    # deleting any duplicate records in non.afp.files.01.
-    non.afp.01 <- non.afp.01[!duplicated(non.afp.01$epid), ] |>
-      dplyr::select(
-        epid, dateonset, place.admin.0, place.admin.1, place.admin.2, admin0guid, yronset, admin1guid, admin2guid, cdc.classification.all,
-        whoregion, nt.changes, emergence.group, virus.cluster, surveillancetypename, lat, lon, vtype.fixed, datenotificationtohq
-      )
+    non.afp.01 <- s5_pos_prepare_human_linelist(non.afp.01)
   }
 
 
   # Combine AFP and other surveillance type cases
   afp.02 <- dplyr::bind_rows(afp.01, non.afp.01) |>
-    dplyr::select(epid, lat, lon, datenotificationtohq) |>
-    dplyr::mutate(datenotificationtohq = parse_date_time(datenotificationtohq, c("%Y-%m-%d", "%d/%m/%Y")))
+    dplyr::select(epid, lat, lon, datenotificationtohq)
 
 
   # Get geo cordinates from AFP linelist.
@@ -8043,7 +7986,8 @@ s5_pos_process_human_virus <- function(virus.01, polis_data_folder, output_folde
     ) |>
     dplyr::select(
       epid, dateonset, place.admin.0, place.admin.1, place.admin.2, adm0guid, yronset, adm1guid, adm2guid, cdc.classification.all,
-      whoregion, nt.changes, emergence.group, virus.cluster, surveillancetypename, latitude, longitude, datasource, virustypename
+      whoregion, nt.changes, emergence.group, virus.cluster, surveillancetypename, latitude, longitude, datasource, virustypename,
+      datenotificationtohq
     ) |>
     dplyr::rename(
       virustype = cdc.classification.all, surveillance.type = surveillancetypename, viruscluster = virus.cluster,
@@ -8140,10 +8084,7 @@ s5_pos_process_es_virus <- function(virus.01, polis_data_folder, output_folder_n
     dplyr::select(virus.type, dplyr::everything()) |>
     dplyr::mutate(
       dateonset = lubridate::parse_date_time(dateonset, c("dmY", "bY", "Ymd", "%Y-%m-%d %H:%M:%S")),
-      datenotificationtohq = parse_date_time(
-        date.notification.to.hq,
-        c("%Y-%m-%d", "%d/%m/%Y")
-      ),
+      datenotificationtohq = parse_polis_reporting_date(date.notification.to.hq),
       virustype = stringr::str_replace_all(virus.type, "  ", " "),
       datasource = "es_linelist",
       lat = as.numeric(lat),
@@ -8153,7 +8094,8 @@ s5_pos_process_es_virus <- function(virus.01, polis_data_folder, output_folder_n
 
 
   es.03 <- es.02 |>
-    dplyr::select(env.sample.id, site.id, lat, lon, datenotificationtohq) |>
+    dplyr::select(env.sample.id, site.id, lat, lon, datenotificationtohq,
+                  .sitepi_collection_date = dateonset) |>
     dplyr::rename(epid = env.sample.id)
 
 
@@ -8217,11 +8159,14 @@ s5_pos_create_final_virus_data <- function(human.virus.05, env.virus.04) {
       longitude = as.character(longitude),
       env.sample.id = as.numeric(env.sample.id),
       polis.case.id = as.numeric(polis.case.id),
-      vdpvclassificationchangedate = parse_date_time(vdpvclassificationchangedate, c("dmY", "bY", "Ymd", "%Y-%m-%d %H:%M:%S")),
-      report_date = case_when(
-        measurement %in% c("cVDPV 1", "cVDPV 2", "cVDPV 3", "VDPV 1", "VDPV 2", "VDPV 3") ~ vdpvclassificationchangedate,
-        measurement == "WILD 1" ~ datenotificationtohq
-      )
+      vdpvclassificationchangedate = parse_polis_reporting_date(vdpvclassificationchangedate, "bY"),
+      report_date = {
+        report_type <- toupper(gsub("[[:space:]]+", "", measurement))
+        dplyr::case_when(
+          report_type %in% c("CVDPV1", "CVDPV2", "CVDPV3", "VDPV1", "VDPV2", "VDPV3") ~ vdpvclassificationchangedate,
+          report_type == "WILD1" ~ datenotificationtohq
+        )
+      }
     )
 
   cli::cli_process_done()

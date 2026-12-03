@@ -16,11 +16,17 @@
 #' @importFrom httr RETRY
 #' @importFrom httr set_config
 #' @importFrom httr status_code
+#' @importFrom httr2 req_headers
+#' @importFrom httr2 req_perform_parallel
+#' @importFrom httr2 req_throttle
+#' @importFrom httr2 request
+#' @importFrom httr2 resp_body_json
 #' @importFrom jsonlite fromJSON
 #' @importFrom lifecycle deprecated
 #' @importFrom progressr handlers
 #' @importFrom progressr progressor
 #' @importFrom progressr with_progress
+#' @importFrom purrr compact
 #' @importFrom purrr map_df
 #' @importFrom purrr walk
 #' @importFrom readr col_character
@@ -107,5 +113,8 @@ utils::globalVariables(c(
   "no.of.shapes", "report_date", "DosesOPVNumber", "geo.corrected", "wrongAdmin0GUID",
   "Admin 0 Id", "Admin 1 Id", "Admin 2 Id", "WHO Region", "WHORegion", "X",
   "cluster", "datasource", "epid_fixed", "file_name", "value", "old", "new",
-  "y"
+  "y", "geo.review", ".geo_case_id", ".geo_shape_id", ".geo_source_country",
+  ".geo_source_name", ".geo_expected_country", ".geo_expected_name",
+  ".geo_name", ".geo_district_match", ".geo_n",
+  "polis_id", "endpoint", "virusreportingweekandyear"
 ))
