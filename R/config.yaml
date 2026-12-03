@@ -1,0 +1,16 @@
+check_missingness_vars: 
+    AFP: [
+      "notification.date", "investigation.date",
+      "stool.1.collection.date", "stool.2.collection.date",
+      "date.notification.to.hq", "results.seq.date.to.program", "specimen.date",
+      "case.date", "date.onset", "stool.date.sent.to.lab", "clinical.admitted.date",
+      "followup.date", "stool.1.condition", "stool.2.condition", "age.months"
+    ]
+
+    ES: ["who.region", "collection.date"]
+
+name_fix:
+# format: current_name: new_name
+  place.admin.0:
+    "CÔTE D’IVOIRE": COTE D IVOIRE  
+    
