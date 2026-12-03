@@ -8,3 +8,9 @@ check_missingness_vars:
     ]
 
     ES: ["who.region", "collection.date"]
+
+name_fix:
+# format: current_name: new_name
+  place.admin.0:
+    "CÔTE D’IVOIRE": COTE D IVOIRE  
+    
