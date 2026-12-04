@@ -861,7 +861,7 @@ prep_lab_data <- function(lab_data_path,
     dplyr::mutate(missing_dates = rowSums(is.na(dplyr::across(dplyr::all_of(lab_date_cols))))) |>
     dplyr::mutate(max_lab_date = do.call(pmax, c(dplyr::across(dplyr::all_of(lab_date_cols)), na.rm = TRUE))) |>
     # Prefer the latest date, then the fewest missing dates; input order breaks ties.
-    dplyr::arrange(EPID, SpecimenNumber, dplyr::desc(max_lab_date), missing_dates)
+    dplyr::arrange(EPID, SpecimenNumber, dplyr::desc(max_lab_date), .data$missing_dates)
 
   # Keep the first ranked row for each EPID/specimen pair.
   lab_data2 <- lab_data_distinct[!duplicated(lab_data_distinct[c("EPID", "SpecimenNumber")]), ]
