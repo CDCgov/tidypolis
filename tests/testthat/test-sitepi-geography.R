@@ -338,7 +338,7 @@ test_that("Step 5 assigns sitepi after combining human and environmental records
     .package = "tidypolis"
   )
   suppressMessages(s5_fully_process_pos_data(
-    "POLIS", NULL, NULL, output_folder_name = "Core_Ready_Files", output_format = ".rds"
+    "POLIS", NULL, NULL, output_folder_name = "Core_Ready_Files", output_format = ".rds", archive = TRUE
   ))
   result <- saved$pos[match(pos$epid, saved$pos$epid), ]
   expect_equal(nrow(saved$pos), nrow(pos))
