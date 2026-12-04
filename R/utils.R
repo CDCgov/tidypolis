@@ -4666,9 +4666,9 @@ s2_fix_admin_guids <- function(data, shape_data) {
   # Format GUIDs with proper brackets
   data_with_guids <- data |>
     dplyr::mutate(
-      Admin2GUID = paste0("{", toupper(admin2guid), "}"),
-      Admin1GUID = paste0("{", toupper(admin1guid), "}"),
-      Admin0GUID = paste0("{", toupper(admin0guid), "}")
+      Admin2GUID = if_else(!is.na(admin2guid), paste0("{", toupper(admin2guid), "}"),NA),
+      Admin1GUID = if_else(!is.na(admin1guid), paste0("{", toupper(admin1guid), "}"),NA),
+      Admin0GUID = if_else(!is.na(admin0guid), paste0("{", toupper(admin0guid), "}"),NA)
     )
 
   # Extract country level data
@@ -5195,25 +5195,11 @@ s2_create_afp_variables <- function(data) {
         need60day == 1 & timeto60day >= 60 & timeto60day <= 90 ~ 1,
         (need60day == 1 & timeto60day < 60 | timeto60day > 90 |
           is.na(timeto60day) == TRUE) ~ 0
-      ),
+      )) |>
+    dplyr::rename(adm0guid = Admin0GUID,
+                  adm1guid = Admin1GUID,
+                  adm2guid = Admin2GUID) |>
 
-      # Format GUID strings
-      adm0guid = paste("{",
-        stringr::str_to_upper(admin0guid), "}",
-        sep = ""
-      ),
-      adm0guid = dplyr::if_else(
-        adm0guid == "{}" | adm0guid == "{NA}", NA, adm0guid
-      ),
-      adm1guid = paste("{", stringr::str_to_upper(admin1guid), "}", sep = ""),
-      adm1guid = dplyr::if_else(
-        adm1guid == "{}" | adm1guid == "{NA}", NA, adm1guid
-      ),
-      adm2guid = paste("{", stringr::str_to_upper(admin2guid), "}", sep = ""),
-      adm2guid = dplyr::if_else(
-        adm2guid == "{}" | adm2guid == "{NA}", NA, adm2guid
-      )
-    ) |>
     # Rename variables for consistency with existing naming conventions
     dplyr::rename_with(recode,
       stool.adequacy = "adequate.stool",
@@ -5222,8 +5208,7 @@ s2_create_afp_variables <- function(data) {
       `virus.cluster(s)` = "virus.cluster",
       `emergence.group(s)` = "emergence.group"
     ) |>
-    dplyr::filter(!is.na(epid)) |>
-    dplyr::select(-dplyr::any_of(c("Admin2GUID", "Admin1GUID", "Admin0GUID")))
+    dplyr::filter(!is.na(epid))
 
   cli::cli_process_done()
 
@@ -5346,7 +5331,6 @@ s2_export_afp_outputs <- function(data, latest_archive, polis_data_folder,
     )
   ))
 
-
   # Export spatial data
   afp_latlong <- data |>
     dplyr::ungroup() |>
@@ -5389,6 +5373,8 @@ s2_export_afp_outputs <- function(data, latest_archive, polis_data_folder,
   )) |>
     dplyr::filter(grepl("^.*(afp_linelist).*(.rds)$", name)) |>
     dplyr::pull(name)
+
+
 
   # Combine AFP files
   if (length(afp_files_combine) > 0) {
@@ -7545,6 +7531,11 @@ s4_es_write_data <- function(polis_data_folder, es.05, output_folder_name, outpu
 #' This function processes virus data through multiple standardization and
 #' validation steps, including checking for duplicates, standardizing dates,
 #' classifying cases
+#' @details Situation epidemiology geography is assigned after combining human
+#' and environmental detections. Detections on or after January 1, 2025 with
+#' measurement cVDPV 1/2/3, VDPV 1/2/3, or WILD 1 in areas retired in 2025 are
+#' matched to province/district polygons starting in 2026. Other rows retain their
+#' existing geography in the four `sitepi_*` columns. Coordinates may be imputed.
 #'
 #' @param polis_folder `str` Path to the main POLIS folder.
 #' @param latest_folder_in_archive `str` Name of the latest folder in the archive, if one exists.
@@ -7591,6 +7582,15 @@ s5_fully_process_pos_data <- function(polis_folder,
   )
 
   afp.es.virus.01 <- s5_pos_create_final_virus_data(human.virus.05, env.virus.04)
+  sitepi.prov <- tidypolis_io(
+    io = "read", file_path = file.path(polis_folder, "misc", "global.prov.rds")
+  )
+  sitepi.dist <- tidypolis_io(
+    io = "read", file_path = file.path(polis_folder, "misc", "global.dist.rds")
+  )
+  afp.es.virus.01 <- s5_pos_create_sitepi_geography(afp.es.virus.01, sitepi.prov, sitepi.dist)
+  rm(sitepi.prov, sitepi.dist)
+
   afp.es.virus.02 <- remove_character_dates(
     type = "POS", df = afp.es.virus.01,
     output_folder_name = output_folder_name
@@ -8208,7 +8208,8 @@ s5_pos_process_es_virus <- function(virus.01, polis_data_folder, output_folder_n
 
 
   es.03 <- es.02 |>
-    dplyr::select(env.sample.id, site.id, lat, lon, datenotificationtohq) |>
+    dplyr::select(env.sample.id, site.id, lat, lon, datenotificationtohq,
+                  .sitepi_collection_date = dateonset) |>
     dplyr::rename(epid = env.sample.id)
 
 

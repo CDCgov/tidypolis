@@ -2,9 +2,20 @@
 #' @description Create random samples of points for missing GPS data
 #' @param df01 `tibble` table of afp data
 #' @param global.dist.01 `sf` spatial file of all locations
+#' @details Situation epidemiology geography (`sitepi_*`) is assigned in Step 5,
+#' after human and environmental positives are combined. This function supplies
+#' the processed coordinates, including randomly imputed points, for that lookup.
 #' @returns tibble with lat/lon for all unsampled locations
 #' @keywords internal
 f.pre.stsample.01 <- function(df01, global.dist.01) {
+
+  sitepi_columns <- c(
+    "sitepi_admin1_name", "sitepi_admin1_guid",
+    "sitepi_admin2_name", "sitepi_admin2_guid"
+  )
+  df01 <- df01 |>
+    dplyr::select(-dplyr::any_of(sitepi_columns))
+
   # Add check to see if none of the df01 ADM2GUIDs exist in global.dist.01
   df_01_guid_check <- df01 |>
     dplyr::filter(Admin2GUID %in% unique(global.dist.01$GUID))
@@ -104,12 +115,7 @@ f.pre.stsample.01 <- function(df01, global.dist.01) {
   # remove the duplicate cases from df04 and bind back the fixed dupes
   df05 <- df04 |>
     dplyr::filter(!epid %in% dupes.fixed$epid) |>
-    dplyr::bind_rows(dupes.fixed) |>
-    dplyr::mutate(
-      Admin2GUID = paste0("{", stringr::str_to_upper(admin2guid), "}", sep = ""),
-      Admin1GUID = paste0("{", stringr::str_to_upper(admin1guid), "}", sep = ""),
-      Admin0GUID = paste0("{", stringr::str_to_upper(admin0guid), "}", sep = "")
-    )
+    dplyr::bind_rows(dupes.fixed)
 
   # fix guids after de-duping
   fix.bad.guids <- df05 |>
@@ -144,7 +150,7 @@ f.pre.stsample.01 <- function(df01, global.dist.01) {
 
   # bring df05 and dropped observations back together, create lat/lon var from sf object previously created
   df07 <- dplyr::bind_cols(
-    dplyr::as_tibble(df06),
+    dplyr::as_tibble(sf::st_drop_geometry(df06)),
     sf::st_coordinates(df06) %>%
       {
         if (nrow(df06) == 0) {
