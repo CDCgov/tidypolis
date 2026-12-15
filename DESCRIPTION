@@ -41,7 +41,8 @@ Suggests:
     AzureStor,
     testthat (>= 3.0.0),
     knitr,
-    rmarkdown
+    rmarkdown,
+    withr
 Remotes:
     CDCGov/sirfunctions
 Config/testthat/edition: 3
