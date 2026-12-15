@@ -77,6 +77,9 @@ utils::globalVariables(c(
   "doses.total", "dup", "dup_epid", "emergence.group", "emergence.group(s)",
   "emergencegroup", "empty.01", "env.sample.id", "env.sample.manual.edit.id",
   "epid", "epid.in.polis", "es.dups", "final.cell.culture.result", "followup.date",
+  "geo.review", ".geo_case_id", ".geo_shape_id", ".geo_source_country",
+  ".geo_source_name", ".geo_expected_country", ".geo_expected_name",
+  ".geo_name", ".geo_district_match", ".geo_n",
   "head", "hot.case", "im.loaded", "in_new_not_old", "in_old_not_new",
   "investigation.date", "lat", "latitude", "linked.outbreak(s)", "lng", "lon",
   "longitude", "lqas.loaded", "match01", "missing.guid", "new_categorical_response_set",
@@ -107,7 +110,5 @@ utils::globalVariables(c(
   "no.of.shapes", "report_date", "DosesOPVNumber", "geo.corrected", "wrongAdmin0GUID",
   "Admin 0 Id", "Admin 1 Id", "Admin 2 Id", "WHO Region", "WHORegion", "X",
   "cluster", "datasource", "epid_fixed", "file_name", "value", "old", "new",
-  "y", "geo.review", ".geo_case_id", ".geo_shape_id", ".geo_source_country",
-  ".geo_source_name", ".geo_expected_country", ".geo_expected_name",
-  ".geo_name", ".geo_district_match", ".geo_n"
+  "y"
 ))
