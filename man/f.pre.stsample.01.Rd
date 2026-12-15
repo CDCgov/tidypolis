@@ -24,5 +24,9 @@ onset year. An existing district GUID resolves overlaps within that country;
 unresolved matches retain their input geography and receive a \code{geo.review}
 reason. Names and corrected GUIDs come from the same accepted reference row.
 Original \code{admin0guid}, \code{admin1guid}, and \code{admin2guid} values are retained.
+
+Situation epidemiology geography (\verb{sitepi_*}) is assigned in Step 5, after
+human and environmental positives are combined. Stale \verb{sitepi_*} columns are
+removed here; processed coordinates, including imputed points, feed that lookup.
 }
 \keyword{internal}

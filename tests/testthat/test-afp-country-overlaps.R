@@ -231,3 +231,19 @@ test_that("crossing polygon edges are repaired without changing the source count
   expect_equal(result$Admin2GUID, shapes$GUID[2])
   expect_true(is.na(result$geo.review))
 })
+
+test_that("Step 2 clears stale sitepi fields while keeping source-country matching", {
+  cases <- afp_overlap_cases()
+  sitepi_columns <- c(
+    "sitepi_admin1_name", "sitepi_admin1_guid",
+    "sitepi_admin2_name", "sitepi_admin2_guid"
+  )
+  for (column in sitepi_columns) cases[[column]] <- "stale"
+  result <- afp_overlap_apply(cases)
+  expect_equal(nrow(result), nrow(cases))
+  expect_false(any(sitepi_columns %in% names(result)))
+  expect_equal(result$place.admin.0, cases$place.admin.0)
+  expect_equal(result$Admin0GUID, cases$Admin0GUID)
+  empty <- afp_overlap_apply(cases[0, ])
+  expect_false(any(sitepi_columns %in% names(empty)))
+})
