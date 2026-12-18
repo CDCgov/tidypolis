@@ -4094,6 +4094,20 @@ s2_check_duplicated_epids <- function(data, polis_data_folder, output_folder_nam
   }
 }
 
+parse_polis_reporting_date <- function(value, additional_orders = character()) {
+  # Keep timestamps already parsed by an earlier preprocessing step.
+  if (inherits(value, c("Date", "POSIXt"))) {
+    return(as.POSIXct(value, tz = "UTC"))
+  }
+
+  lubridate::parse_date_time(
+    value,
+    orders = c("Ymd HMSz", "Ymd HMS", "Ymd HM", "dmY HMS", "dmY HM", "Ymd", "dmY", additional_orders),
+    tz = "UTC",
+    train = FALSE
+  )
+}
+
 #' Standardize dates and variables in AFP dataset
 #'
 #' @description
@@ -4162,7 +4176,7 @@ s2_standardize_dates <- function(data) {
     dplyr::mutate(
       dplyr::across(
         dplyr::any_of(c(
-          "date.notification.to.hq", "results.seq.date.to.program",
+          "results.seq.date.to.program",
           "specimen.date", "stool.date.sent.to.ic.lab",
           "case.date", "stool.date.sent.to.lab",
           "clinical.admitted.date", "followup.date"
@@ -4171,6 +4185,7 @@ s2_standardize_dates <- function(data) {
       )
     ) |>
     dplyr::mutate(
+      date.notification.to.hq = lubridate::as_date(parse_polis_reporting_date(date.notification.to.hq)),
       datenotificationtohq = date.notification.to.hq,
       casedate = case.date,
       stooltolabdate = stool.date.sent.to.lab,
@@ -5204,22 +5219,11 @@ s2_create_afp_variables <- function(data) {
           is.na(timeto60day) == TRUE) ~ 0
       ),
 
-      # Format GUID strings
-      adm0guid = paste("{",
-        stringr::str_to_upper(admin0guid), "}",
-        sep = ""
-      ),
-      adm0guid = dplyr::if_else(
-        adm0guid == "{}" | adm0guid == "{NA}", NA, adm0guid
-      ),
-      adm1guid = paste("{", stringr::str_to_upper(admin1guid), "}", sep = ""),
-      adm1guid = dplyr::if_else(
-        adm1guid == "{}" | adm1guid == "{NA}", NA, adm1guid
-      ),
-      adm2guid = paste("{", stringr::str_to_upper(admin2guid), "}", sep = ""),
-      adm2guid = dplyr::if_else(
-        adm2guid == "{}" | adm2guid == "{NA}", NA, adm2guid
-      )
+      # Export the corrected hierarchy paired with place.admin.*. The original
+      # admin*guid fields remain available for auditing.
+      adm0guid = Admin0GUID,
+      adm1guid = Admin1GUID,
+      adm2guid = Admin2GUID
     ) |>
     # Rename variables for consistency with existing naming conventions
     dplyr::rename_with(recode,
@@ -5406,10 +5410,7 @@ s2_export_afp_outputs <- function(data, latest_archive, polis_data_folder,
       )) |>
         dplyr::mutate(
           stool1tostool2 = as.numeric(stool1tostool2),
-          datenotificationtohq = lubridate::parse_date_time(
-            datenotificationtohq,
-            c("dmY", "bY", "Ymd", "%Y-%m-%d %H:%M:%S")
-          )
+          datenotificationtohq = parse_polis_reporting_date(datenotificationtohq, "bY")
         )
     ))
 
@@ -5525,10 +5526,7 @@ s2_export_afp_outputs <- function(data, latest_archive, polis_data_folder,
       other_to_combine <- other_to_combine |>
         dplyr::mutate(
           stool1tostool2 = as.numeric(stool1tostool2),
-          datenotificationtohq = lubridate::parse_date_time(
-            datenotificationtohq,
-            c("dmY", "bY", "Ymd", "%Y-%m-%d %H:%M:%S")
-          )
+          datenotificationtohq = parse_polis_reporting_date(datenotificationtohq, "bY")
         )
 
       invisible(capture.output(
@@ -7750,7 +7748,7 @@ s5_pos_create_cdc_vars <- function(virus.raw.new, polis_folder, polis_data_folde
     ) |>
     dplyr::mutate(
       dateonset = lubridate::ymd(virus.date),
-      vdpvclassificationchangedate = lubridate::parse_date_time(vdpvclassificationchangedate, c("dmY", "bY", "Ymd", "%Y-%m-%d %H:%M:%S")),
+      vdpvclassificationchangedate = parse_polis_reporting_date(vdpvclassificationchangedate, "bY"),
       datasource = "virustable",
       yronset = lubridate::year(dateonset)
     ) |>
@@ -7908,6 +7906,34 @@ s5_pos_write_missing_onsets <- function(virus.01, polis_data_folder, output_fold
   )
 }
 
+s5_pos_prepare_human_linelist <- function(cases) {
+  cases <- cases |>
+    dplyr::select(
+      epid, dateonset, place.admin.0, place.admin.1, place.admin.2, admin0guid,
+      yronset, admin1guid, admin2guid, cdc.classification.all, whoregion, nt.changes,
+      emergence.group, virus.cluster, surveillancetypename, lat, lon, vtype.fixed,
+      datenotificationtohq
+    ) |>
+    dplyr::mutate(datenotificationtohq = parse_polis_reporting_date(datenotificationtohq))
+
+  # Preserve the first row per EPID. Fill its date only when rows for the same
+  # case and onset have a single usable HQ notification date.
+  duplicate_rows <- duplicated(cases$epid) | duplicated(cases$epid, fromLast = TRUE)
+  duplicate_dates <- cases[duplicate_rows, c("epid", "dateonset", "datenotificationtohq")] |>
+    dplyr::mutate(
+      datenotificationtohq = if (!is.na(dplyr::first(epid)) && !is.na(dplyr::first(dateonset)) &&
+        dplyr::n_distinct(datenotificationtohq, na.rm = TRUE) == 1L) {
+        dplyr::coalesce(datenotificationtohq, dplyr::first(datenotificationtohq, na_rm = TRUE))
+      } else {
+        datenotificationtohq
+      },
+      .by = c(epid, dateonset)
+    )
+  cases$datenotificationtohq[duplicate_rows] <- duplicate_dates$datenotificationtohq
+
+  dplyr::distinct(cases, epid, .keep_all = TRUE)
+}
+
 #' Process and clean cases in the positives dataset
 #'
 #' @description
@@ -7990,30 +8016,18 @@ s5_pos_process_human_virus <- function(virus.01, polis_data_folder, output_folde
       epid = character(),
       lat = numeric(),
       lon = numeric(),
-      datenotificationtohq = character()
+      datenotificationtohq = as.POSIXct(character(), tz = "UTC")
     )
   }
-  # deleting any duplicate records in afp.01.
-  afp.01 <- afp.01[!duplicated(afp.01$epid), ] |>
-    dplyr::select(
-      epid, dateonset, place.admin.0, place.admin.1, place.admin.2, admin0guid, yronset, admin1guid, admin2guid, cdc.classification.all,
-      whoregion, nt.changes, emergence.group, virus.cluster, surveillancetypename, lat, lon, vtype.fixed, datenotificationtohq
-    )
-
+  afp.01 <- s5_pos_prepare_human_linelist(afp.01)
   if (length(non.afp.files.01) > 0) {
-    # deleting any duplicate records in non.afp.files.01.
-    non.afp.01 <- non.afp.01[!duplicated(non.afp.01$epid), ] |>
-      dplyr::select(
-        epid, dateonset, place.admin.0, place.admin.1, place.admin.2, admin0guid, yronset, admin1guid, admin2guid, cdc.classification.all,
-        whoregion, nt.changes, emergence.group, virus.cluster, surveillancetypename, lat, lon, vtype.fixed, datenotificationtohq
-      )
+    non.afp.01 <- s5_pos_prepare_human_linelist(non.afp.01)
   }
 
 
   # Combine AFP and other surveillance type cases
   afp.02 <- dplyr::bind_rows(afp.01, non.afp.01) |>
-    dplyr::select(epid, lat, lon, datenotificationtohq) |>
-    dplyr::mutate(datenotificationtohq = parse_date_time(datenotificationtohq, c("%Y-%m-%d", "%d/%m/%Y")))
+    dplyr::select(epid, lat, lon, datenotificationtohq)
 
 
   # Get geo cordinates from AFP linelist.
@@ -8057,7 +8071,8 @@ s5_pos_process_human_virus <- function(virus.01, polis_data_folder, output_folde
     ) |>
     dplyr::select(
       epid, dateonset, place.admin.0, place.admin.1, place.admin.2, adm0guid, yronset, adm1guid, adm2guid, cdc.classification.all,
-      whoregion, nt.changes, emergence.group, virus.cluster, surveillancetypename, latitude, longitude, datasource, virustypename
+      whoregion, nt.changes, emergence.group, virus.cluster, surveillancetypename, latitude, longitude, datasource, virustypename,
+      datenotificationtohq
     ) |>
     dplyr::rename(
       virustype = cdc.classification.all, surveillance.type = surveillancetypename, viruscluster = virus.cluster,
@@ -8154,10 +8169,7 @@ s5_pos_process_es_virus <- function(virus.01, polis_data_folder, output_folder_n
     dplyr::select(virus.type, dplyr::everything()) |>
     dplyr::mutate(
       dateonset = lubridate::parse_date_time(dateonset, c("dmY", "bY", "Ymd", "%Y-%m-%d %H:%M:%S")),
-      datenotificationtohq = parse_date_time(
-        date.notification.to.hq,
-        c("%Y-%m-%d", "%d/%m/%Y")
-      ),
+      datenotificationtohq = parse_polis_reporting_date(date.notification.to.hq),
       virustype = stringr::str_replace_all(virus.type, "  ", " "),
       datasource = "es_linelist",
       lat = as.numeric(lat),
@@ -8232,11 +8244,14 @@ s5_pos_create_final_virus_data <- function(human.virus.05, env.virus.04) {
       longitude = as.character(longitude),
       env.sample.id = as.numeric(env.sample.id),
       polis.case.id = as.numeric(polis.case.id),
-      vdpvclassificationchangedate = parse_date_time(vdpvclassificationchangedate, c("dmY", "bY", "Ymd", "%Y-%m-%d %H:%M:%S")),
-      report_date = case_when(
-        measurement %in% c("cVDPV 1", "cVDPV 2", "cVDPV 3", "VDPV 1", "VDPV 2", "VDPV 3") ~ vdpvclassificationchangedate,
-        measurement == "WILD 1" ~ datenotificationtohq
-      )
+      vdpvclassificationchangedate = parse_polis_reporting_date(vdpvclassificationchangedate, "bY"),
+      report_date = {
+        report_type <- toupper(gsub("[[:space:]]+", "", measurement))
+        dplyr::case_when(
+          report_type %in% c("CVDPV1", "CVDPV2", "CVDPV3", "VDPV1", "VDPV2", "VDPV3") ~ vdpvclassificationchangedate,
+          report_type == "WILD1" ~ datenotificationtohq
+        )
+      }
     )
 
   cli::cli_process_done()
