@@ -11,7 +11,8 @@ tidypolis_io(
   edav = as.logical(Sys.getenv("POLIS_EDAV_FLAG")),
   azcontainer = suppressMessages(sirfunctions::get_azure_storage_connection()),
   full_names = F,
-  edav_default_dir = "GID/PEB/SIR"
+  edav_default_dir = "GID/PEB/SIR",
+  object_name = NULL
 )
 }
 \arguments{
@@ -29,6 +30,9 @@ tidypolis_io(
 
 \item{edav_default_dir}{\code{str} If \code{edav = TRUE}, specify the default directory used for \code{sirfunctions::edav_io()}.
 By default, this is \code{"GID/PEB/SIR"}.}
+
+\item{object_name}{\code{str} Optional name to store inside an RDA file. This is
+ignored for other file formats.}
 }
 \value{
 Conditional on \code{io}. If \code{io} is "read", then it will return a tibble. If \code{io} is \code{"list"}, it will return a
